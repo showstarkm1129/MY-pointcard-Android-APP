@@ -31,6 +31,18 @@ class ChainRepository(private val file: AtomicFile) {
 
     fun exportJson(): String = json.encodeToString(AppData.serializer(), _data.value)
 
+    fun exportCsv(): String = CsvFormat.write(_data.value)
+
+    /**
+     * 書き出しファイル（JSON か CSV）を中身で判定して解釈する。形式が違えば例外。
+     * resolveApp は CSV でパッケージ名が空の行を、アプリ名から補うのに使う。
+     */
+    fun parseFile(bytes: ByteArray, resolveApp: (label: String) -> AppRef?): ImportResult {
+        val text = decodeText(bytes).removePrefix("\uFEFF")
+        if (text.trimStart().startsWith("{")) return ImportResult(parse(text))
+        return CsvFormat.read(text, resolveApp)
+    }
+
     /** 書き出しファイルを解釈する。形式が違えば例外 */
     fun parse(text: String): AppData {
         val parsed = json.decodeFromString(AppData.serializer(), text)

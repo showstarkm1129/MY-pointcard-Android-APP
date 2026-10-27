@@ -15,12 +15,44 @@ fun normalizeName(s: String): String =
  * 複数当たるときは一番長い名前で当たったものを選ぶ（「ローソン」と「ローソンストア100」など）。
  */
 fun matchChain(placeName: String, chains: List<Chain>): Chain? {
-    val place = normalizeName(placeName)
+    val place = NormalizedPlace(placeName)
     return chains
         .flatMap { chain -> chain.allNames.map { normalizeName(it) to chain } }
-        .filter { (n, _) -> n.isNotEmpty() && place.contains(n) }
+        .filter { (n, _) -> n.isNotEmpty() && place.containsName(n) }
         .maxByOrNull { (n, _) -> n.length }
         ?.second
+}
+
+private fun Char.isAsciiAlnum() = this in 'a'..'z' || this in '0'..'9'
+
+/** normalizeName した店名と、取り除いた空白・記号の位置（＝単語の切れ目） */
+private class NormalizedPlace(placeName: String) {
+    val text: String
+    private val breaks = mutableSetOf<Int>()
+
+    init {
+        val sb = StringBuilder()
+        for (c in Normalizer.normalize(placeName, Normalizer.Form.NFKC).lowercase()) {
+            if (c.isWhitespace() || c in IGNORED_MARKS) breaks += sb.length else sb.append(c)
+        }
+        text = sb.toString()
+    }
+
+    /**
+     * name が含まれるか。英字・数字で始まる（終わる）名前は、前（後ろ）が単語の切れ目のときだけ当たりにする。
+     * 「OK」が「YOKOHAMA」に当たらないように。日本語の名前は前後に何が続いても当たり。
+     */
+    fun containsName(name: String): Boolean {
+        var i = text.indexOf(name)
+        while (i >= 0) {
+            val end = i + name.length
+            val startOk = !name.first().isAsciiAlnum() || i == 0 || i in breaks || !text[i - 1].isAsciiAlnum()
+            val endOk = !name.last().isAsciiAlnum() || end == text.length || end in breaks || !text[end].isAsciiAlnum()
+            if (startOk && endOk) return true
+            i = text.indexOf(name, i + 1)
+        }
+        return false
+    }
 }
 
 /** 保存前の整形：前後の空白を除き、名前と重複する別名・重複アプリを落とす */

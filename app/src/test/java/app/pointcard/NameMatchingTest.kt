@@ -39,4 +39,22 @@ class NameMatchingTest {
         assertEquals(seven, matchChain("7-Eleven Shibuya", chains))
         assertNull(matchChain("ファミリーマート 渋谷店", chains))
     }
+
+    @Test
+    fun matchChain_latinNamesNeedWordBoundary() {
+        val ok = Chain(name = "オーケー", aliases = listOf("OK"))
+        val lawson = Chain(name = "ローソン", aliases = listOf("LAWSON"))
+        val chains = listOf(ok, lawson)
+
+        // 単語の途中の「ok」には当たらない
+        assertNull(matchChain("YANUK NEWoMan YOKOHAMA", chains))
+        assertNull(matchChain("TOKYU STORE", chains))
+        // 単語として出てくれば当たる（空白・記号・日本語・文字列の端が切れ目）
+        assertEquals(ok, matchChain("OK ストア 横浜店", chains))
+        assertEquals(ok, matchChain("OKストア", chains))
+        assertEquals(ok, matchChain("Super-OK", chains))
+        assertEquals(lawson, matchChain("LAWSON+toks 横浜駅店", chains))
+        // 日本語の名前は今までどおり含まれていれば当たる
+        assertEquals(ok, matchChain("オーケーみなとみらい店", chains))
+    }
 }

@@ -29,6 +29,10 @@ data class NearbyPlace(
     /** Google での表示名。「ファミリーマート 渋谷駅前店」のように支店名を含む */
     val name: String,
     val distanceMeters: Int,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    /** Google の place ID（地図に出すときの識別用） */
+    val id: String = "",
 ) {
     /** 支店名を落としたチェーン名の候補（登録時の初期値） */
     val chainName: String get() = guessChainName(name)
@@ -135,8 +139,8 @@ object NearbyPlaces {
                 readTimeout = 15_000
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("X-Goog-Api-Key", BuildConfig.MAPS_API_KEY)
-                // 課金は取得する項目で決まる。表示名と位置だけにして Pro の範囲に収める
-                setRequestProperty("X-Goog-FieldMask", "places.displayName,places.location")
+                // 課金は取得する項目で一番高い区分で決まる。表示名（Pro）・位置・ID だけにして Pro の範囲に収める
+                setRequestProperty("X-Goog-FieldMask", "places.id,places.displayName,places.location")
                 // キーの「Android アプリ」制限はこの2つのヘッダーで照合される
                 setRequestProperty("X-Android-Package", context.packageName)
                 setRequestProperty("X-Android-Cert", signingCertSha1(context))
@@ -165,8 +169,10 @@ object NearbyPlaces {
             val loc = p.optJSONObject("location") ?: continue
             if (name.isEmpty()) continue
             val distance = FloatArray(1)
-            Location.distanceBetween(lat, lon, loc.getDouble("latitude"), loc.getDouble("longitude"), distance)
-            result += NearbyPlace(name, distance[0].roundToInt())
+            val placeLat = loc.getDouble("latitude")
+            val placeLon = loc.getDouble("longitude")
+            Location.distanceBetween(lat, lon, placeLat, placeLon, distance)
+            result += NearbyPlace(name, distance[0].roundToInt(), placeLat, placeLon, p.optString("id"))
         }
         return result.sortedBy { it.distanceMeters }
     }

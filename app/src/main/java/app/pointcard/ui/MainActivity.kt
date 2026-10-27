@@ -25,14 +25,20 @@ private const val NEW_CHAIN = "new"
 
 @Composable
 private fun AppRoot() {
-    // null: 一覧 / NEW_CHAIN: 新規登録 / それ以外: 編集中のチェーンID
+    // 起動直後は候補画面。登録画面はそこから開く
+    var registering by rememberSaveable { mutableStateOf(false) }
+    // null: 編集していない / NEW_CHAIN: 新規登録 / それ以外: 編集中のチェーンID
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     val target = editing
-    if (target == null) {
-        ChainListScreen(onAdd = { editing = NEW_CHAIN }, onEdit = { editing = it })
-    } else {
-        key(target) {
+    when {
+        target != null -> key(target) {
             ChainEditScreen(chainId = target.takeIf { it != NEW_CHAIN }, onClose = { editing = null })
         }
+        registering -> ChainListScreen(
+            onBack = { registering = false },
+            onAdd = { editing = NEW_CHAIN },
+            onEdit = { editing = it },
+        )
+        else -> CandidateScreen(onOpenRegister = { registering = true })
     }
 }

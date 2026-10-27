@@ -1,18 +1,23 @@
 package app.pointcard.ui
 
+import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -25,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -45,8 +51,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pointcard.apps.AppIcon
-import app.pointcard.data.AppData
+import app.pointcard.apps.InstalledApps
+import app.pointcard.data.AppRef
 import app.pointcard.data.Chain
+import app.pointcard.data.ImportResult
+import app.pointcard.data.LocalState
+import app.pointcard.data.normalizeName
+import app.pointcard.localState
 import app.pointcard.repository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -56,24 +67,25 @@ import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChainListScreen(onAdd: () -> Unit, onEdit: (String) -> Unit) {
+fun ChainListScreen(onBack: () -> Unit, onAdd: () -> Unit, onEdit: (String) -> Unit) {
     val context = LocalContext.current
     val repo = context.repository
+    val local = context.localState
     val data by repo.data.collectAsStateWithLifecycle()
+    val localState by local.state.collectAsStateWithLifecycle()
+    var choosingRadius by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var menuOpen by remember { mutableStateOf(false) }
-    var pendingImport by remember { mutableStateOf<AppData?>(null) }
+    var pendingImport by remember { mutableStateOf<ImportResult?>(null) }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun export(uri: Uri?, content: () -> String) {
+        if (uri == null) return
         scope.launch {
             val message = try {
                 withContext(Dispatchers.IO) {
                     val out = context.contentResolver.openOutputStream(uri) ?: throw IOException("ファイルを開けません")
-                    out.use { it.write(repo.exportJson().encodeToByteArray()) }
+                    out.use { it.write(content().encodeToByteArray()) }
                 }
                 "${data.chains.size}件を書き出しました"
             } catch (e: Exception) {
@@ -83,15 +95,24 @@ fun ChainListScreen(onAdd: () -> Unit, onEdit: (String) -> Unit) {
         }
     }
 
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri -> export(uri) { repo.exportJson() } }
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri -> export(uri) { repo.exportCsv() } }
+
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             try {
-                val text = withContext(Dispatchers.IO) {
+                pendingImport = withContext(Dispatchers.IO) {
                     val input = context.contentResolver.openInputStream(uri) ?: throw IOException("ファイルを開けません")
-                    input.use { it.readBytes().decodeToString() }
+                    val bytes = input.use { it.readBytes() }
+                    // CSV でパッケージ名が空の行は、端末内のアプリ名と照らして補う
+                    val byLabel = InstalledApps.load(context).associate { normalizeName(it.label) to AppRef(it.packageName, it.label) }
+                    repo.parseFile(bytes) { label -> byLabel[normalizeName(label)] }
                 }
-                pendingImport = repo.parse(text)
             } catch (e: Exception) {
                 snackbar.showSnackbar("読み込めませんでした: ${e.message}")
             }
@@ -99,16 +120,29 @@ fun ChainListScreen(onAdd: () -> Unit, onEdit: (String) -> Unit) {
     }
 
     pendingImport?.let { imported ->
+        val count = imported.data.chains.size
         AlertDialog(
             onDismissRequest = { pendingImport = null },
             title = { Text("登録データを読み込む") },
-            text = { Text("いまの${data.chains.size}件を、ファイルの${imported.chains.size}件で置き換えます。") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("いまの${data.chains.size}件を、ファイルの${count}件で置き換えます。")
+                    if (imported.skipped.isNotEmpty()) {
+                        Text(
+                            "次のアプリは端末内に見つからないため登録しません：\n" +
+                                imported.skipped.joinToString("\n") { "・$it" },
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     pendingImport = null
                     scope.launch {
-                        repo.replaceAll(imported)
-                        snackbar.showSnackbar("${imported.chains.size}件を読み込みました")
+                        repo.replaceAll(imported.data)
+                        snackbar.showSnackbar("${count}件を読み込みました")
                     }
                 }) { Text("置き換える") }
             },
@@ -116,26 +150,62 @@ fun ChainListScreen(onAdd: () -> Unit, onEdit: (String) -> Unit) {
         )
     }
 
+    if (choosingRadius) {
+        RadiusDialog(
+            current = localState.radiusMeters,
+            onDismiss = { choosingRadius = false },
+            onSelect = { r ->
+                choosingRadius = false
+                // 半径が変わったら、候補画面に戻ったときに検索し直す
+                scope.launch { local.update { it.copy(radiusMeters = r, lastSearchedAt = 0) } }
+            },
+        )
+    }
+
+    BackHandler(onBack = onBack)
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("チェーンの登録") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "候補に戻る") }
+                },
                 actions = {
                     Box {
                         IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "メニュー") }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text("書き出し") },
+                                text = { Text("書き出し（CSV）") },
                                 onClick = {
                                     menuOpen = false
-                                    exportLauncher.launch("pointcard-${LocalDate.now()}.json")
+                                    exportCsvLauncher.launch("pointcard-${LocalDate.now()}.csv")
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("読み込み") },
+                                text = { Text("書き出し（JSON）") },
                                 onClick = {
                                     menuOpen = false
-                                    importLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
+                                    exportJsonLauncher.launch("pointcard-${LocalDate.now()}.json")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("読み込み（CSV・JSON）") },
+                                onClick = {
+                                    menuOpen = false
+                                    importLauncher.launch(
+                                        arrayOf(
+                                            "text/csv", "text/comma-separated-values", "application/json",
+                                            "text/plain", "application/octet-stream",
+                                        ),
+                                    )
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("検索半径（${localState.radiusMeters}m）") },
+                                onClick = {
+                                    menuOpen = false
+                                    choosingRadius = true
                                 },
                             )
                         }
@@ -198,5 +268,27 @@ private fun ChainRow(chain: Chain, onClick: () -> Unit) {
                 chain.apps.take(4).forEach { AppIcon(it.packageName, Modifier.size(28.dp)) }
             }
         },
+    )
+}
+
+@Composable
+private fun RadiusDialog(current: Int, onDismiss: () -> Unit, onSelect: (Int) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("検索半径") },
+        text = {
+            Column {
+                LocalState.RADIUS_CHOICES.forEach { r ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onSelect(r) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = r == current, onClick = { onSelect(r) })
+                        Text(if (r == LocalState.DEFAULT_RADIUS_METERS) "${r}m（標準）" else "${r}m")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
     )
 }
